@@ -1,4 +1,5 @@
 node_modules/
 .DS_Store
 Thumbs.db
-CDC/
+CDC/*.tar.gz
+*.tar.gz
