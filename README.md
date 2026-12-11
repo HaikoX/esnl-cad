@@ -31,7 +31,7 @@ C'est un site statique : du HTML, du CSS et du JavaScript, sans framework ni ét
 
 ```
 esnl-cad/
-├── src/                          code de l'application (seul dossier copié dans l'image)
+├── src/                          code de l'application (seul dossier copié dans l'image finale)
 │   ├── index.html                page d'accueil
 │   ├── docker-run.html           page de l'outil 1
 │   ├── nom-image.html            page de l'outil 2
@@ -55,11 +55,18 @@ esnl-cad/
 │   ├── docker-run.test.js
 │   ├── nom-image.test.js
 │   └── dockerfile.test.js
-├── Dockerfile                    recette de l'image de production
-├── compose.yaml                  lancement local de l'application
+├── .github/
+│   └── workflows/
+│       └── ci-cd.yml             pipeline CI/CD (intégration, image, déploiement)
+├── Dockerfile                    recette de l'image, en deux étapes (tests, puis Nginx)
+├── compose.yaml                  lancement de l'application, configuré par les variables de .env
+├── .env.example                  modèle documenté du fichier .env (versionné ; .env ne l'est pas)
+├── deploy.sh                     déploiement : télécharge l'image, lance le conteneur, vérifie qu'il répond
 ├── .dockerignore                 fichiers exclus de la construction de l'image
 ├── .gitignore                    fichiers exclus du dépôt Git
-├── package.json                  nom, version et commande de test
+├── eslint.config.js              règles du lint (npm run lint)
+├── package.json                  nom, version, commandes de test et de lint
+├── package-lock.json             versions exactes des dépendances, utilisées par npm ci
 └── README.md
 ```
 
@@ -71,10 +78,30 @@ La séparation entre `js/outils/` et `js/pages/` est volontaire. Les fichiers de
 
 ## Avec Docker (méthode de production)
 
-▶️ Se placer dans le dossier du projet, puis construire l'image et démarrer le conteneur :
+▶️ Se placer dans le dossier du projet, puis créer le fichier de configuration `.env` (une seule fois) :
+
+```bash
+cp .env.example .env
+```
+
+Le fichier `.env` contient les valeurs propres à la machine. Il n'est pas versionné et n'est pas copié dans l'image. Sans lui, `compose.yaml` utilise les valeurs par défaut.
+
+| Variable | Valeur par défaut | Rôle |
+|---|---|---|
+| `ESNL_CAD_PORT` | `8080` | Port de la machine sur lequel l'application est publiée. |
+| `ESNL_CAD_IMAGE` | `esnl-cad` | Nom de l'image Docker. |
+| `ESNL_CAD_TAG` | `local` | Étiquette (version) de l'image. |
+
+▶️ Construire l'image et démarrer le conteneur :
 
 ```bash
 docker compose up -d --build
+```
+
+▶️ Afficher la configuration réellement utilisée, une fois les variables remplacées :
+
+```bash
+docker compose config
 ```
 
 ▶️ Vérifier l'état du conteneur :
@@ -85,7 +112,7 @@ docker compose ps
 
 La colonne `STATUS` doit afficher `healthy` au bout de quelques secondes : cela signifie que le contrôle de santé défini dans le `Dockerfile` a vérifié que la page répond.
 
-▶️ Ouvrir http://localhost:8080 dans un navigateur.
+▶️ Ouvrir http://localhost:8080 dans un navigateur (ou le port choisi dans `ESNL_CAD_PORT`).
 
 ▶️ Arrêter et supprimer le conteneur :
 
@@ -103,11 +130,18 @@ Toutes les fonctions sont disponibles, mais le bouton de copie utilise une méth
 # Lancer les tests
 ---
 
-Les tests vérifient la logique des trois outils (33 tests au total). Ils doivent tous réussir avant toute mise en production.
+Les tests vérifient la logique des trois outils (35 tests au total). Ils doivent tous réussir avant toute mise en production. Ils sont aussi exécutés à chaque construction de l'image, dans l'étape `tests` du `Dockerfile` : une image ne peut pas être produite si un test échoue.
+
+▶️ Vérifier le style et les erreurs courantes du code (lint) :
+
+```bash
+npm run lint
+```
 
 ▶️ Avec Node.js installé sur la machine :
 
 ```bash
+npm ci
 npm test
 ```
 
@@ -120,8 +154,8 @@ docker run --rm -v "$PWD":/app -w /app node:24-alpine npm test
 Le résumé final contient notamment les lignes suivantes. Les tests ont réussi quand la ligne `fail` vaut 0 :
 
 ```
-ℹ tests 33
-ℹ pass 33
+ℹ tests 35
+ℹ pass 35
 ℹ fail 0
 ```
 
@@ -131,21 +165,55 @@ Le fichier `tests/dockerfile.test.js` contient un test particulier : il applique
 # Image de production
 ---
 
-Le `Dockerfile` part de l'image `nginxinc/nginx-unprivileged:1.30-alpine`, la variante de l'image Nginx officielle qui fonctionne sans droits d'administrateur. Les points à retenir :
+Le `Dockerfile` est multistage : il contient deux étapes, et seule la dernière forme l'image finale.
+
+| Étape | Image de départ | Ce qu'elle fait | Va en production |
+|---|---|---|---|
+| `tests` | `node:24-alpine` | installe les dépendances (`npm ci`) et exécute les tests (`npm test`) | non |
+| finale | `nginxinc/nginx-unprivileged:1.30-alpine` | reçoit le dossier `src` depuis l'étape `tests` (`COPY --from=tests`) et le sert avec Nginx | oui |
+
+L'instruction `COPY --from=tests` relie les deux étapes : sans elle, Docker (BuildKit) n'exécuterait pas l'étape `tests`, dont l'image finale n'aurait pas besoin. L'image finale ne contient ni Node.js, ni les dépendances, ni les tests : elle est environ trois fois plus légère que l'étape `tests`, et sa surface d'attaque est réduite d'autant.
 
 | Élément | Valeur | Raison |
 |---|---|---|
 | Image de base | `nginxinc/nginx-unprivileged:1.30-alpine` | Version précise de Nginx, variante légère (Alpine). |
-| Contenu copié | dossier `src/` uniquement | Les tests et la documentation ne vont pas en production. |
+| Contenu copié | dossier `src/` uniquement, depuis l'étape `tests` | Les tests, Node.js et la documentation ne vont pas en production. |
 | Utilisateur | `101` (utilisateur `nginx`) | Le conteneur ne tourne pas en root. |
 | Port exposé | `8080` | Port d'écoute configuré par l'image de base, à la place du port 80 habituel de Nginx. |
 | Contrôle de santé | requête sur `http://127.0.0.1:8080/` toutes les 30 secondes | Docker sait si l'application répond, et pas seulement si le conteneur tourne. |
+
+## Pourquoi `USER 101`
+
+Sans instruction `USER`, les programmes d'un conteneur s'exécutent en `root` (identifiant 0). Par défaut, Docker ne sépare pas les identifiants du conteneur de ceux de l'hôte : le root du conteneur est le root de la machine, seulement limité par l'isolement de Docker. Une faille du serveur web donnerait alors à un attaquant tous les droits sur le conteneur, et une faille d'isolement les droits d'administrateur sur la machine.
+
+Les vérifications faites sur l'image le montrent :
+
+- `docker exec esnl-cad id` affiche `uid=101(nginx)` et `ps` montre que tous les processus, y compris le processus principal, appartiennent à `nginx` ;
+- `docker exec esnl-cad touch /usr/share/nginx/html/pirate.html` échoue avec `Permission denied` : les fichiers du site appartiennent à root et l'utilisateur 101 peut seulement les lire ;
+- la même tentative avec `docker run --user 0` réussit : en root, un attaquant pourrait remplacer les pages du site.
+
+`USER 101` limite donc un attaquant aux droits d'un utilisateur qui ne peut ni modifier le site, ni administrer le conteneur.
+
+## Pourquoi `.dockerignore`
+
+Le fichier `.dockerignore` exclut des fichiers du contexte de construction, c'est-à-dire de ce que Docker reçoit pour construire l'image. Un fichier exclu ne peut pas se retrouver dans l'image, même si une instruction `COPY` le désigne par erreur. Il exclut :
+
+| Entrée | Raison |
+|---|---|
+| `.git` | l'historique du dépôt peut contenir d'anciennes versions de fichiers sensibles |
+| `node_modules` | inutile et volumineux ; il écraserait celui installé par `npm ci` dans l'étape `tests` |
+| `*.md` | documentation, inutile dans l'image |
+| `.env` | valeurs propres à la machine, éventuellement sensibles |
+
+Il devient décisif avec l'instruction `COPY . .` de l'étape `tests`, qui copie tout le contexte : sans `.dockerignore`, Docker reçoit plusieurs mégaoctets (historique Git et `node_modules` compris) au lieu de quelques centaines de kilooctets. Le dossier `tests` ne doit en revanche pas être exclu : sans lui, `npm test` n'exécute aucun test (`tests 0`) et réussit quand même, ce qui rendrait la vérification inutile.
 
 ▶️ Construire l'image seule, sans la lancer :
 
 ```bash
 docker build -t esnl-cad:1.0.0 .
 ```
+
+Cette commande exécute aussi les tests (étape `tests`) : la construction échoue, et aucune image n'est produite, si l'un d'eux échoue. Pour voir la sortie des tests, ajouter `--progress=plain`.
 
 ▶️ Lancer l'image sans Docker Compose :
 
@@ -167,3 +235,61 @@ Chaque outil suit la même organisation en quatre fichiers. Pour ajouter un outi
 | `src/js/pages/mon-outil-page.js` | La lecture des champs de la page et l'affichage du résultat. |
 
 Il faut ensuite ajouter le lien vers la nouvelle page dans le menu de chaque fichier HTML, et une carte sur la page d'accueil `src/index.html`.
+
+---
+# Pipeline CI/CD
+---
+
+Le pipeline est décrit dans `.github/workflows/ci-cd.yml` et s'exécute avec GitHub Actions.
+
+## Déclenchement
+
+| Événement | Jobs exécutés |
+|---|---|
+| Push sur `main` | Intégration, Image (avec publication), Déploiement |
+| Pull request vers `main` | Intégration, Image (sans publication) |
+
+## Jobs
+
+| Job | Étapes | Condition |
+|---|---|---|
+| Intégration | installation des dépendances (`npm ci`), lint (`npm run lint`), tests (`npm test`) | toujours |
+| Image | construction de l'image multistage, analyse des vulnérabilités avec Trivy (rapport non bloquant sur les niveaux CRITICAL et HIGH), publication sur GitHub Container Registry | après la réussite d'Intégration ; publication sur push uniquement |
+| Déploiement | exécution de `deploy.sh` : téléchargement de l'image, lancement du conteneur, attente de l'état `healthy`, vérification de la page d'accueil | après la réussite d'Image, sur push uniquement |
+
+Chaque job ne démarre que si le précédent a réussi : une erreur de lint, un test en échec ou une image qui ne se construit pas empêchent la publication et le déploiement. Les actions utilisées sont épinglées par l'empreinte (SHA) complète de leur commit, et chaque job ne reçoit que les droits dont il a besoin (`packages: write` pour le seul job Image).
+
+Le rapport de Trivy est affiché dans l'étape « Afficher le rapport » et sur la page de résumé de chaque exécution.
+
+## Image publiée
+
+L'image est publiée sous le nom `ghcr.io/haikox/esnl-cad`, avec l'étiquette `sha-` suivie des 7 premiers caractères du commit qui l'a produite. Les versions publiées sont visibles dans la rubrique « Packages » du dépôt ; les précédentes restent disponibles pour redéployer une ancienne version.
+
+## Secrets nécessaires
+
+| Secret | Contenu | Utilisé par |
+|---|---|---|
+| `GHCR_TOKEN` | jeton personnel GitHub (classic) avec la seule portée `read:packages` et une date d'expiration | `deploy.sh`, pour télécharger l'image |
+
+Le job Image publie avec le jeton automatique `GITHUB_TOKEN`, qui ne demande aucune configuration.
+
+## Déployer à la main
+
+▶️ Depuis le dossier du projet, avec Docker et le jeton :
+
+```bash
+export GHCR_USER=haikox
+read -rs GHCR_TOKEN
+export GHCR_TOKEN
+bash deploy.sh ghcr.io/haikox/esnl-cad sha-xxxxxxx
+```
+
+Remplacer `sha-xxxxxxx` par une étiquette publiée (rubrique « Packages » ou journal de l'étape « Publier l'image »). Le script s'arrête avec un code d'erreur si le conteneur n'atteint pas l'état `healthy` ou si la page d'accueil ne répond pas.
+
+▶️ Après usage, arrêter l'application et fermer la connexion au registre :
+
+```bash
+docker compose down
+docker logout ghcr.io
+unset GHCR_TOKEN
+```
